@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import re
-from urllib.parse import SplitResult, parse_qsl, unquote_plus, urlsplit
+from collections import Counter
+
+from src.request_canonicalizer import canonicalize_request
 
 
 ID_PARAM_NAMES = {
@@ -57,6 +59,19 @@ UUID_RE = re.compile(
 BASE64_LIKE_RE = re.compile(r"^[A-Za-z0-9+/]{20,}={0,2}$")
 ENCODED_RE = re.compile(r"%[0-9a-fA-F]{2}")
 SPECIAL_CHARS_RE = re.compile(r"['\"<>;{}()|`$\\]")
+HTML_ENTITY_RE = re.compile(r"&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);")
+TRAVERSAL_RE = re.compile(r"(?:\.\./|\.\.\\|/etc/passwd|\\etc\\passwd|boot\.ini|win\.ini)", re.IGNORECASE)
+SQLI_RE = re.compile(
+    r"(?:\bunion\s+(?:all\s+)?select\b|\bor\s+1\s*=\s*1\b|"
+    r"\band\s+1\s*=\s*1\b|\binformation_schema\b|\bsleep\s*\(|"
+    r"\bbenchmark\s*\(|\bdrop\s+table\b|\bselect\b.+\bfrom\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+XSS_RE = re.compile(
+    r"(?:<\s*script\b|javascript\s*:|on[a-z]+\s*=|<\s*img\b[^>]+onerror\s*=|alert\s*\()",
+    re.IGNORECASE | re.DOTALL,
+)
+URL_RE = re.compile(r"https?://", re.IGNORECASE)
 
 FEATURE_NAMES = (
     "method_get",
@@ -67,6 +82,8 @@ FEATURE_NAMES = (
     "path_depth",
     "has_query",
     "num_params",
+    "duplicate_param_count",
+    "max_duplicate_param_name_count",
     "has_body",
     "body_length_bucket",
     "has_api_path",
@@ -89,6 +106,16 @@ FEATURE_NAMES = (
     "has_base64_like_value",
     "has_encoded_value",
     "has_special_chars",
+    "has_double_encoded_value",
+    "decoded_changes_value",
+    "raw_encoded_ratio",
+    "has_html_entity_value",
+    "has_unicode_normalized_change",
+    "has_recursive_decoded_traversal",
+    "has_recursive_decoded_sqli",
+    "has_recursive_decoded_xss",
+    "has_recursive_decoded_private_ip",
+    "has_recursive_decoded_url",
     "has_authorization_header",
     "has_cookie_header",
     "has_content_type_json",
@@ -120,23 +147,35 @@ FEATURE_NAMES = (
 
 def extract_features(row: dict[str, str]) -> dict[str, int]:
     method = (row.get("method") or "").upper()
-    url = row.get("url") or ""
-    parts = _safe_urlsplit(url)
-    path = row.get("path") or parts.path or "/"
-    query = row.get("query_string") or parts.query
-    body = row.get("body") or ""
+    canonical = canonicalize_request(row)
+    path = canonical.path.raw or "/"
+    query = canonical.query.raw
+    body = canonical.body.raw
     headers = _parse_headers(row.get("headers") or "")
 
-    path_l = path.lower()
+    path_l = " ".join([path, canonical.path.unicode_normalized, canonical.normalized_path]).lower()
     path_words = set(filter(None, re.split(r"[^a-z0-9_]+", path_l)))
-    query_pairs = _parse_query(query)
-    param_names = {name.lower() for name, _ in query_pairs}
-    param_values = [value for _, value in query_pairs]
-    decoded_values = [unquote_plus(value) for value in param_values]
+    query_pairs = [(param.name.unicode_normalized, param.value.unicode_normalized) for param in canonical.query_params]
+    param_names_list = [name.lower() for name, _ in query_pairs]
+    param_name_counts = Counter(param_names_list)
+    param_names = set(param_names_list)
+    decoded_values = [value for _, value in query_pairs]
     joined_values = " ".join(decoded_values)
-    body_l = body.lower()
+    body_l = canonical.body.unicode_normalized.lower()
     header_names = {name.lower() for name in headers}
     content_type = _header_value(headers, "content-type").lower()
+    html_decoded_text = " ".join(
+        [
+            canonical.path.html_entity_decoded,
+            canonical.query.html_entity_decoded,
+            canonical.body.html_entity_decoded,
+        ]
+    )
+    decoded_signal_text = canonical.normalized_text
+    decoded_signal_text_l = decoded_signal_text.lower()
+    raw_signal_text = canonical.raw_text
+    duplicate_param_count = max(0, len(param_names_list) - len(param_names))
+    max_duplicate_param_name_count = max(param_name_counts.values(), default=0)
 
     has_id_param = bool(param_names & ID_PARAM_NAMES)
     has_url_param = bool(param_names & URL_PARAM_NAMES)
@@ -158,7 +197,7 @@ def extract_features(row: dict[str, str]) -> dict[str, int]:
     body_has_file_field = _contains_key_like(body_l, FILE_PARAM_NAMES)
     body_has_price_field = _contains_key_like(body_l, BUSINESS_PARAM_NAMES)
 
-    values_and_body = " ".join([joined_values, body])
+    values_and_body = " ".join([joined_values, canonical.body.unicode_normalized, canonical.path.unicode_normalized])
     feature_values = {
         "method_get": method == "GET",
         "method_post": method == "POST",
@@ -168,6 +207,8 @@ def extract_features(row: dict[str, str]) -> dict[str, int]:
         "path_depth": min(10, len([p for p in path.split("/") if p])),
         "has_query": bool(query),
         "num_params": min(10, len(query_pairs)),
+        "duplicate_param_count": min(10, duplicate_param_count),
+        "max_duplicate_param_name_count": min(10, max_duplicate_param_name_count),
         "has_body": bool(body),
         "body_length_bucket": min(10, len(body) // 500),
         "has_api_path": "/api/" in path_l or path_l.startswith("/api") or "/rest/" in path_l,
@@ -188,8 +229,18 @@ def extract_features(row: dict[str, str]) -> dict[str, int]:
         "has_url_value": "http://" in values_and_body.lower() or "https://" in values_and_body.lower(),
         "has_private_ip_value": bool(PRIVATE_IP_RE.search(values_and_body)),
         "has_base64_like_value": any(BASE64_LIKE_RE.match(value.strip()) for value in decoded_values),
-        "has_encoded_value": bool(ENCODED_RE.search(query + " " + body)),
-        "has_special_chars": bool(SPECIAL_CHARS_RE.search(query + " " + body)),
+        "has_encoded_value": bool(ENCODED_RE.search(raw_signal_text)),
+        "has_special_chars": bool(SPECIAL_CHARS_RE.search(raw_signal_text + " " + decoded_signal_text)),
+        "has_double_encoded_value": _has_double_encoding(raw_signal_text, canonical.decoded_once_text),
+        "decoded_changes_value": raw_signal_text != canonical.decoded_recursive_text,
+        "raw_encoded_ratio": _encoded_ratio_percent(raw_signal_text),
+        "has_html_entity_value": bool(HTML_ENTITY_RE.search(raw_signal_text)),
+        "has_unicode_normalized_change": html_decoded_text != decoded_signal_text,
+        "has_recursive_decoded_traversal": bool(TRAVERSAL_RE.search(decoded_signal_text)),
+        "has_recursive_decoded_sqli": bool(SQLI_RE.search(decoded_signal_text)),
+        "has_recursive_decoded_xss": bool(XSS_RE.search(decoded_signal_text)),
+        "has_recursive_decoded_private_ip": bool(PRIVATE_IP_RE.search(decoded_signal_text)),
+        "has_recursive_decoded_url": bool(URL_RE.search(decoded_signal_text_l)),
         "has_authorization_header": has_auth,
         "has_cookie_header": has_cookie,
         "has_content_type_json": "json" in content_type,
@@ -220,13 +271,6 @@ def extract_features(row: dict[str, str]) -> dict[str, int]:
     return {name: int(feature_values[name]) for name in FEATURE_NAMES}
 
 
-def _safe_urlsplit(url: str) -> SplitResult:
-    try:
-        return urlsplit(url)
-    except ValueError:
-        return SplitResult("", "", "", "", "")
-
-
 def _parse_headers(raw: str) -> dict[str, str]:
     raw = raw.strip()
     if not raw:
@@ -254,13 +298,6 @@ def _header_value(headers: dict[str, str], name: str) -> str:
     return ""
 
 
-def _parse_query(query: str) -> list[tuple[str, str]]:
-    try:
-        return parse_qsl(query, keep_blank_values=True)
-    except ValueError:
-        return []
-
-
 def _contains_key_like(text: str, names: set[str]) -> bool:
     if not text:
         return False
@@ -268,3 +305,16 @@ def _contains_key_like(text: str, names: set[str]) -> bool:
         if re.search(rf"['\"]?{re.escape(name)}['\"]?\s*[:=]", text):
             return True
     return False
+
+
+def _has_double_encoding(raw_text: str, decoded_once_text: str) -> bool:
+    return bool(re.search(r"%25[0-9a-fA-F]{2}", raw_text)) or (
+        bool(ENCODED_RE.search(raw_text)) and bool(ENCODED_RE.search(decoded_once_text))
+    )
+
+
+def _encoded_ratio_percent(text: str) -> int:
+    if not text:
+        return 0
+    encoded_chars = len(ENCODED_RE.findall(text)) * 3
+    return min(100, round(encoded_chars * 100 / len(text)))

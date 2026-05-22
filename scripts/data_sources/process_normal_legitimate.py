@@ -4,7 +4,7 @@ loc static: js, css, image, font, video
 loc request chua payload
 convert schema to fixed type
 label = 0
-python3 scripts/process_normal_legitimate.py --limit 3000
+python3 scripts/data_sources/process_normal_legitimate.py --limit 3000
 """
 
 from __future__ import annotations

@@ -11,8 +11,12 @@ from pathlib import Path
 DEFAULT_POSITIVE = Path("data/raw/positive/luongvd_attack_requests.csv")
 DEFAULT_MALICIOUS_POSITIVE = Path("data/raw/positive/malicious_requests.csv")
 DEFAULT_CSIC_POSITIVE = Path("data/raw/positive/csic_attack_requests.csv")
+DEFAULT_MODSEC_LEARN_POSITIVE = Path("data/raw/positive/modsec_learn_sqli_requests.csv")
+DEFAULT_OWASP_POSITIVE = Path("data/raw/positive/owasp_modsec_requests.csv")
 DEFAULT_NORMAL = Path("data/raw/normal/legitimate_normal_requests.csv")
 DEFAULT_CSIC_NORMAL = Path("data/raw/normal/csic_normal_requests.csv")
+DEFAULT_MODSEC_LEARN_NORMAL = Path("data/raw/normal/modsec_learn_legitimate_requests.csv")
+DEFAULT_QLDT_NORMAL = None
 DEFAULT_OUTPUT = Path("data/processed/requests_dataset.csv")
 
 FIELDS = (
@@ -80,15 +84,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--positive", type=Path, default=DEFAULT_POSITIVE)
     parser.add_argument("--malicious-positive", type=Path, default=DEFAULT_MALICIOUS_POSITIVE)
     parser.add_argument("--csic-positive", type=Path, default=DEFAULT_CSIC_POSITIVE)
+    parser.add_argument("--modsec-learn-positive", type=Path, default=DEFAULT_MODSEC_LEARN_POSITIVE)
+    parser.add_argument("--owasp-positive", type=Path, default=DEFAULT_OWASP_POSITIVE)
     parser.add_argument("--normal", type=Path, default=DEFAULT_NORMAL)
     parser.add_argument("--csic-normal", type=Path, default=DEFAULT_CSIC_NORMAL)
+    parser.add_argument("--modsec-learn-normal", type=Path, default=DEFAULT_MODSEC_LEARN_NORMAL)
+    parser.add_argument(
+        "--qldt-normal",
+        type=Path,
+        default=DEFAULT_QLDT_NORMAL,
+        help="Optional external QLDT normal log. Omitted from training by default.",
+    )
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--normal-ratio", type=float, default=0.7)
     parser.add_argument(
         "--no-balance",
         action="store_true",
-        help="Keep all rows instead of downsampling to a 50:50 dataset.",
+        help="Keep all rows instead of downsampling to the configured normal/attack ratio.",
     )
     return parser
 
@@ -100,9 +113,17 @@ def main() -> int:
         positive_rows.extend(read_rows(args.malicious_positive))
     if args.csic_positive.exists():
         positive_rows.extend(read_rows(args.csic_positive))
+    if args.modsec_learn_positive.exists():
+        positive_rows.extend(read_rows(args.modsec_learn_positive))
+    if args.owasp_positive.exists():
+        positive_rows.extend(read_rows(args.owasp_positive))
     normal_rows = read_rows(args.normal)
     if args.csic_normal.exists():
         normal_rows.extend(read_rows(args.csic_normal))
+    if args.modsec_learn_normal.exists():
+        normal_rows.extend(read_rows(args.modsec_learn_normal))
+    if args.qldt_normal and args.qldt_normal.exists():
+        normal_rows.extend(read_rows(args.qldt_normal))
     rows = merge_rows(
         positive_rows,
         normal_rows,

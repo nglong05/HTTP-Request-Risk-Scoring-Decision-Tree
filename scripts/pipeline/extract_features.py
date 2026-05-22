@@ -1,4 +1,4 @@
-"""Extract manual features from the merged request dataset."""
+"""Extract manual features from the deduplicated request dataset."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ import csv
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.feature_extractor import FEATURE_NAMES, extract_features
 
 
-DEFAULT_INPUT = Path("data/processed/requests_dataset.csv")
+DEFAULT_INPUT = Path("data/processed/requests_dataset_dedup.csv")
 DEFAULT_OUTPUT = Path("data/processed/features.csv")
 
 
