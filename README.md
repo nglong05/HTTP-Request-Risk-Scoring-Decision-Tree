@@ -14,10 +14,11 @@ Output:
 risk_score = P(attack) * 10
 ```
 
-Current model:
+Current models:
 
 ```text
 Decision Tree Classifier
+Random Forest Classifier
 ```
 
 ## Project Layout
@@ -56,8 +57,8 @@ model, not to train it.
 notebooks/train_decision_tree.ipynb
 ```
 
-Minimal notebook for training, manual tests, CSIC benchmark, QLDT benchmark, and
-generic Burp XML testing.
+Minimal notebook for training Decision Tree and Random Forest models, then
+running final CSIC and Burp XML tests.
 
 ## Rebuild Data Pipeline
 
@@ -100,7 +101,6 @@ src/
 Optional external tests:
 
 ```text
-qldt_ptit_normal_requests.csv
 any_burp_export.xml
 ```
 
